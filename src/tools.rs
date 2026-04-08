@@ -80,9 +80,11 @@ async fn execute_tool_call(client: &OllamaClient, tool_call: &ToolCallMessage) -
             let url = args["url"].as_str().unwrap_or("");
             println!("    [tool] web_fetch: {url}");
             let content = client.web_fetch(url).await?;
-            // Truncate very long pages
-            if content.len() > 8000 {
-                Ok(format!("{}...\n[truncated, {} total chars]", &content[..8000], content.len()))
+            // Truncate very long pages (find char boundary)
+            let max_len = 8000;
+            if content.len() > max_len {
+                let truncated = &content[..content.floor_char_boundary(max_len)];
+                Ok(format!("{truncated}...\n[truncated, {} total chars]", content.len()))
             } else {
                 Ok(content)
             }
