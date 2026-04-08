@@ -1,0 +1,12 @@
+[ollama]
+chat_url = "http://localhost:11434/v1"
+search_url = "https://ollama.com/api"
+# api_key read from OLLAMA_API_KEY env var
+
+[models]
+researcher = "gemma4:31b-cloud"
+verifier = "gemma4:31b-cloud"
+summarizer = "gemma4:31b-cloud"
+
+[research]
+max_tool_calls = 10

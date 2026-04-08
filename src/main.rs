@@ -1,0 +1,300 @@
+mod brief;
+mod ollama;
+mod tools;
+mod types;
+
+use anyhow::Result;
+use clap::Parser;
+use std::path::PathBuf;
+
+use brief::Brief;
+use ollama::OllamaClient;
+use tools::run_agent_with_tools;
+use types::Config;
+
+#[derive(Parser)]
+#[command(name = "inforesearch", about = "Autonomous information research agent")]
+struct Cli {
+    /// Path to the research brief (markdown)
+    #[arg(short, long, default_value = "brief.md")]
+    brief: PathBuf,
+
+    /// Path to config file
+    #[arg(short, long, default_value = "config.toml")]
+    config: PathBuf,
+
+    /// Output directory for reports
+    #[arg(short, long, default_value = "reports")]
+    output: PathBuf,
+
+    /// Confidence threshold (0.0-1.0) to accept claims
+    #[arg(long, default_value_t = 0.6)]
+    threshold: f64,
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let cli = Cli::parse();
+
+    let config = Config::load(&cli.config)?;
+    let brief = Brief::load(&cli.brief)?;
+    let client = OllamaClient::new(&config);
+
+    println!("=== inforesearch ===");
+    println!("Topic: {}", brief.topic);
+    if let Some(angle) = &brief.angle {
+        println!("Angle: {angle}");
+    }
+    println!("Model: {}", config.models.researcher);
+    println!();
+
+    // === Phase 1: Research ===
+    println!("--- Phase 1: Research ---");
+    let researcher_system = build_researcher_prompt(&brief);
+
+    let research_result = run_agent_with_tools(
+        &client,
+        &config.models.researcher,
+        &researcher_system,
+        &format!("Research this topic: {}", brief.topic),
+        true,
+    )
+    .await?;
+
+    println!("Researcher output ({} chars)", research_result.len());
+
+    let claims = parse_claims(&research_result);
+    println!("Extracted {} claims", claims.len());
+
+    if claims.is_empty() {
+        println!("No structured claims extracted. Using raw output for synthesis.");
+        let report = synthesize(&client, &config, &brief, &research_result).await?;
+        save_report(&cli.output, &brief.topic, &report)?;
+        return Ok(());
+    }
+
+    // === Phase 2: Verification ===
+    println!("\n--- Phase 2: Verification ---");
+    let mut verified_claims = Vec::new();
+
+    for (i, claim) in claims.iter().enumerate() {
+        let verifier_system =
+            "You are a verification agent. Assess the credibility of a claim.\n\
+             \n\
+             Respond with ONLY a JSON object:\n\
+             {\"confidence\": 0.0-1.0, \"reasoning\": \"why you believe this\"}\n\
+             \n\
+             Scoring:\n\
+             - 0.8-1.0: Multiple reliable sources confirm\n\
+             - 0.6-0.8: Likely true, some evidence\n\
+             - 0.4-0.6: Uncertain, limited evidence\n\
+             - 0.0-0.4: Likely false or unverifiable";
+
+        let verify_prompt = format!(
+            "Verify this claim:\nClaim: {}\nSource: {}",
+            claim.text, claim.source,
+        );
+
+        let verification = run_agent_with_tools(
+            &client,
+            &config.models.verifier,
+            verifier_system,
+            &verify_prompt,
+            true,
+        )
+        .await?;
+
+        let (confidence, reasoning) = parse_verification(&verification);
+        let status = if confidence >= cli.threshold { "KEEP" } else { "DISCARD" };
+        println!(
+            "  [{}/{}] {status} ({confidence:.2}) — {}",
+            i + 1,
+            claims.len(),
+            claim.summary
+        );
+
+        if confidence >= cli.threshold {
+            verified_claims.push(types::VerifiedClaim {
+                claim: claim.clone(),
+                confidence,
+                reasoning,
+            });
+        }
+    }
+
+    println!(
+        "\n{}/{} claims passed (threshold: {})",
+        verified_claims.len(),
+        claims.len(),
+        cli.threshold
+    );
+
+    // === Phase 3: Synthesis ===
+    println!("\n--- Phase 3: Synthesis ---");
+    let claims_text = verified_claims
+        .iter()
+        .map(|vc| {
+            format!(
+                "- {} (confidence: {:.2}, source: {})",
+                vc.claim.text, vc.confidence, vc.claim.source
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let report = synthesize(&client, &config, &brief, &claims_text).await?;
+    save_report(&cli.output, &brief.topic, &report)?;
+
+    // === Log ===
+    let avg_confidence = if verified_claims.is_empty() {
+        0.0
+    } else {
+        verified_claims.iter().map(|vc| vc.confidence).sum::<f64>() / verified_claims.len() as f64
+    };
+    println!("\n=== Done ===");
+    println!("Claims: {} verified / {} total", verified_claims.len(), claims.len());
+    println!("Avg confidence: {avg_confidence:.2}");
+
+    Ok(())
+}
+
+fn build_researcher_prompt(brief: &Brief) -> String {
+    format!(
+        "You are a research agent. Research the topic thoroughly using web search.\n\
+         \n\
+         You MUST respond with a JSON array of claims. Each claim:\n\
+         - \"text\": the factual claim\n\
+         - \"source\": the URL\n\
+         - \"summary\": a one-line summary\n\
+         \n\
+         Topic: {topic}\n\
+         {angle}\n\
+         {constraints}\n\
+         \n\
+         Use web_search and web_fetch tools to find information from diverse sources.\n\
+         After gathering information, respond with ONLY a JSON array.\n\
+         \n\
+         Example:\n\
+         ```json\n\
+         [\n\
+           {{\"text\": \"...\", \"source\": \"https://...\", \"summary\": \"...\"}}\n\
+         ]\n\
+         ```",
+        topic = brief.topic,
+        angle = brief.angle.as_deref().map(|a| format!("Angle: {a}")).unwrap_or_default(),
+        constraints = brief.constraints.as_deref().map(|c| format!("Constraints: {c}")).unwrap_or_default(),
+    )
+}
+
+async fn synthesize(
+    client: &OllamaClient,
+    config: &Config,
+    brief: &Brief,
+    findings: &str,
+) -> Result<String> {
+    let system = format!(
+        "You are a summarizer. Write a clear, accessible report from verified findings.\n\
+         \n\
+         Format:\n\
+         - Length: {length}\n\
+         - Tone: {tone}\n\
+         - Language: {language}\n\
+         {angle}\n\
+         \n\
+         Include source citations. Be concise and direct.",
+        length = brief.output_format.length.as_deref().unwrap_or("detailed"),
+        tone = brief.output_format.tone.as_deref().unwrap_or("casual"),
+        language = brief.output_format.language.as_deref().unwrap_or("English"),
+        angle = brief.angle.as_deref().map(|a| format!("- Focus: {a}")).unwrap_or_default(),
+    );
+
+    let prompt = format!("Write a report on: {}\n\nVerified findings:\n{findings}", brief.topic);
+
+    run_agent_with_tools(client, &config.models.summarizer, &system, &prompt, false).await
+}
+
+fn save_report(output_dir: &PathBuf, topic: &str, report: &str) -> Result<()> {
+    std::fs::create_dir_all(output_dir)?;
+    let timestamp = chrono::Local::now().format("%Y%m%d_%H%M%S");
+    let safe_topic: String = topic
+        .chars()
+        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .take(50)
+        .collect();
+    let path = output_dir.join(format!("{timestamp}_{safe_topic}.md"));
+    std::fs::write(&path, report)?;
+    println!("Report: {}", path.display());
+    Ok(())
+}
+
+fn parse_claims(text: &str) -> Vec<types::Claim> {
+    if let Some(json_str) = extract_json_array(text) {
+        serde_json::from_str::<Vec<types::Claim>>(&json_str).unwrap_or_default()
+    } else {
+        Vec::new()
+    }
+}
+
+fn extract_json_array(text: &str) -> Option<String> {
+    let text = text.trim();
+    // Strip markdown code fences
+    let text = if let Some(rest) = text.split("```json").nth(1) {
+        rest.split("```").next().unwrap_or(text)
+    } else if let Some(rest) = text.split("```").nth(1) {
+        rest.split("```").next().unwrap_or(text)
+    } else {
+        text
+    };
+
+    let start = text.find('[')?;
+    let mut depth = 0;
+    for (i, ch) in text[start..].char_indices() {
+        match ch {
+            '[' => depth += 1,
+            ']' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(text[start..start + i + 1].to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn parse_verification(text: &str) -> (f64, String) {
+    if let Some(json_str) = extract_json_object(text) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&json_str) {
+            let confidence = v["confidence"].as_f64().unwrap_or(0.5);
+            let reasoning = v["reasoning"].as_str().unwrap_or("").to_string();
+            return (confidence, reasoning);
+        }
+    }
+    (0.5, text.to_string())
+}
+
+fn extract_json_object(text: &str) -> Option<String> {
+    let text = text.trim();
+    let text = if let Some(rest) = text.split("```json").nth(1) {
+        rest.split("```").next().unwrap_or(text)
+    } else {
+        text
+    };
+
+    let start = text.find('{')?;
+    let mut depth = 0;
+    for (i, ch) in text[start..].char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(text[start..start + i + 1].to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}

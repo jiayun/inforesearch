@@ -1,0 +1,20 @@
+[package]
+name = "inforesearch"
+version = "0.1.0"
+edition = "2021"
+description = "Autonomous information research agent — autoresearch for knowledge"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+toml = "0.8"
+chrono = "0.4"
+
+[profile.release]
+opt-level = "z"
+lto = true
+strip = true
