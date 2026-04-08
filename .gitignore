@@ -21,6 +21,8 @@ target
 #.idea/
 
 
-# Added by cargo
+# Generated reports
+/reports
 
+# Added by cargo
 /target
