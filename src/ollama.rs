@@ -138,6 +138,34 @@ impl OllamaClient {
         Ok(text)
     }
 
+    /// Get GitHub repo file tree via public API (no auth needed for public repos)
+    pub async fn github_tree(&self, owner: &str, repo: &str, branch: &str) -> Result<Vec<GitHubTreeEntry>> {
+        let url = format!(
+            "https://api.github.com/repos/{owner}/{repo}/git/trees/{branch}?recursive=1"
+        );
+
+        let resp = self
+            .client
+            .get(&url)
+            .header("User-Agent", "inforesearch")
+            .send()
+            .await
+            .context("Failed to call GitHub tree API")?;
+
+        let status = resp.status();
+        if !status.is_success() {
+            let text = resp.text().await.unwrap_or_default();
+            anyhow::bail!("GitHub API error {status}: {text}");
+        }
+
+        let tree_resp: GitHubTreeResponse = resp
+            .json()
+            .await
+            .context("Failed to parse GitHub tree response")?;
+
+        Ok(tree_resp.tree)
+    }
+
     pub fn max_tool_calls(&self) -> u32 {
         self.max_tool_calls
     }

@@ -194,3 +194,19 @@ pub struct SearchResult {
 pub struct SearchResponse {
     pub results: Vec<SearchResult>,
 }
+
+// === GitHub API types ===
+
+#[derive(Debug, Deserialize)]
+pub struct GitHubTreeResponse {
+    pub tree: Vec<GitHubTreeEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct GitHubTreeEntry {
+    pub path: String,
+    #[serde(rename = "type")]
+    pub entry_type: String,
+    #[serde(default)]
+    pub size: Option<u64>,
+}

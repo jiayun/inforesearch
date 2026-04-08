@@ -3,7 +3,7 @@ use anyhow::Result;
 use crate::ollama::OllamaClient;
 use crate::types::*;
 
-/// Tool definitions for web_search and web_fetch
+/// Tool definitions for web_search, web_fetch, and github_tree
 pub fn search_tools() -> Vec<ToolDefinition> {
     vec![
         ToolDefinition::new(
@@ -22,7 +22,7 @@ pub fn search_tools() -> Vec<ToolDefinition> {
         ),
         ToolDefinition::new(
             "web_fetch",
-            "Fetch the full content of a web page. Use this to read a specific URL in detail.",
+            "Fetch the full content of a web page. Use this to read a specific URL in detail. For GitHub files, use raw.githubusercontent.com/{owner}/{repo}/{branch}/{path}.",
             serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -32,6 +32,28 @@ pub fn search_tools() -> Vec<ToolDefinition> {
                     }
                 },
                 "required": ["url"]
+            }),
+        ),
+        ToolDefinition::new(
+            "github_tree",
+            "List all files in a GitHub repository. Returns the file tree with paths and types (blob=file, tree=directory). Use this to understand a repo's structure, then use web_fetch with raw.githubusercontent.com URLs to read specific files.",
+            serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "owner": {
+                        "type": "string",
+                        "description": "GitHub repository owner (e.g. 'torvalds')"
+                    },
+                    "repo": {
+                        "type": "string",
+                        "description": "GitHub repository name (e.g. 'linux')"
+                    },
+                    "branch": {
+                        "type": "string",
+                        "description": "Branch name (default: 'main')"
+                    }
+                },
+                "required": ["owner", "repo"]
             }),
         ),
     ]
@@ -63,6 +85,25 @@ async fn execute_tool_call(client: &OllamaClient, tool_call: &ToolCallMessage) -
             } else {
                 Ok(content)
             }
+        }
+        "github_tree" => {
+            let owner = args["owner"].as_str().unwrap_or("");
+            let repo = args["repo"].as_str().unwrap_or("");
+            let branch = args["branch"].as_str().unwrap_or("main");
+            println!("    [tool] github_tree: {owner}/{repo} ({branch})");
+            let entries = client.github_tree(owner, repo, branch).await?;
+            let formatted: Vec<String> = entries
+                .iter()
+                .filter(|e| e.entry_type == "blob") // only show files
+                .map(|e| {
+                    if let Some(size) = e.size {
+                        format!("{} ({} bytes)", e.path, size)
+                    } else {
+                        e.path.clone()
+                    }
+                })
+                .collect();
+            Ok(format!("Files in {owner}/{repo} ({branch}):\n{}", formatted.join("\n")))
         }
         other => {
             Ok(format!("Unknown tool: {other}"))
