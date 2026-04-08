@@ -49,27 +49,35 @@ async fn main() -> Result<()> {
     println!();
 
     // === Phase 1: Research ===
-    println!("--- Phase 1: Research ---");
-    let researcher_system = build_researcher_prompt(&brief);
+    // Split the brief's angle into sub-questions for focused research
+    let sub_questions = extract_sub_questions(&brief);
+    let mut all_claims: Vec<types::Claim> = Vec::new();
 
-    let research_result = run_agent_with_tools(
-        &client,
-        &config.models.researcher,
-        &researcher_system,
-        &format!("Research this topic: {}", brief.topic),
-        true,
-    )
-    .await?;
+    for (i, question) in sub_questions.iter().enumerate() {
+        println!("--- Phase 1: Research [{}/{}] ---", i + 1, sub_questions.len());
+        println!("  Question: {question}");
 
-    println!("Researcher output ({} chars)", research_result.len());
+        let researcher_system = build_researcher_prompt(&brief, question);
+        let research_result = run_agent_with_tools(
+            &client,
+            &config.models.researcher,
+            &researcher_system,
+            &format!("Research this specific question: {question}"),
+            true,
+        )
+        .await?;
 
-    let claims = parse_claims(&research_result);
-    println!("Extracted {} claims", claims.len());
+        println!("  Output: {} chars", research_result.len());
+        let claims = parse_claims(&research_result);
+        println!("  Extracted {} claims", claims.len());
+        all_claims.extend(claims);
+    }
+
+    let claims = all_claims;
+    println!("\nTotal claims from all rounds: {}", claims.len());
 
     if claims.is_empty() {
-        println!("No structured claims extracted. Using raw output for synthesis.");
-        let report = synthesize(&client, &config, &brief, &research_result).await?;
-        save_report(&cli.output, &brief.topic, &report)?;
+        println!("No structured claims extracted. Skipping verification and synthesis.");
         return Ok(());
     }
 
@@ -158,30 +166,68 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-fn build_researcher_prompt(brief: &Brief) -> String {
+/// Extract sub-questions from the brief for focused, multi-round research.
+/// If the angle contains numbered items or bullet points, split them.
+/// Otherwise, use the topic as a single question.
+fn extract_sub_questions(brief: &Brief) -> Vec<String> {
+    if let Some(angle) = &brief.angle {
+        let lines: Vec<&str> = angle
+            .lines()
+            .map(|l| l.trim())
+            .filter(|l| !l.is_empty())
+            .collect();
+
+        // Check if angle has numbered items (1. 2. 3.) or bullet points
+        let sub_qs: Vec<String> = lines
+            .iter()
+            .filter_map(|line| {
+                let stripped = line
+                    .trim_start_matches(|c: char| c.is_numeric() || c == '.' || c == '-' || c == '*' || c == ' ');
+                if stripped.len() < line.len() && !stripped.is_empty() {
+                    Some(format!("{} — {stripped}", brief.topic))
+                } else {
+                    None
+                }
+            })
+            .collect();
+
+        if sub_qs.len() >= 2 {
+            return sub_qs;
+        }
+
+        // Single angle — treat as one focused question
+        return vec![format!("{} — {angle}", brief.topic)];
+    }
+
+    vec![brief.topic.clone()]
+}
+
+fn build_researcher_prompt(brief: &Brief, question: &str) -> String {
     format!(
-        "You are a research agent. Research the topic thoroughly using web search.\n\
+        "You are a thorough research agent. Your goal is to deeply investigate ONE specific question.\n\
          \n\
-         You MUST respond with a JSON array of claims. Each claim:\n\
-         - \"text\": the factual claim\n\
-         - \"source\": the URL\n\
-         - \"summary\": a one-line summary\n\
+         ## Research strategy\n\
+         1. Start with web_search to find relevant sources and context.\n\
+         2. If the topic involves a GitHub repo, use github_tree to explore its file structure.\n\
+         3. Read key source files (not just README) using web_fetch with raw.githubusercontent.com URLs.\n\
+         4. Look for: architecture, implementation patterns, configuration, and limitations.\n\
+         5. Search for external articles, comparisons, and discussions about the topic.\n\
+         6. Gather evidence from at least 3 different sources.\n\
          \n\
-         Topic: {topic}\n\
-         {angle}\n\
+         ## Current question\n\
+         {question}\n\
+         \n\
          {constraints}\n\
          \n\
-         Use web_search and web_fetch tools to find information from diverse sources.\n\
-         After gathering information, respond with ONLY a JSON array.\n\
+         ## Output format\n\
+         After gathering information, respond with ONLY a JSON array of claims.\n\
+         Each claim must include specific technical details, not vague summaries.\n\
          \n\
-         Example:\n\
          ```json\n\
          [\n\
-           {{\"text\": \"...\", \"source\": \"https://...\", \"summary\": \"...\"}}\n\
+           {{\"text\": \"detailed factual claim with specifics\", \"source\": \"https://...\", \"summary\": \"one-line summary\"}}\n\
          ]\n\
          ```",
-        topic = brief.topic,
-        angle = brief.angle.as_deref().map(|a| format!("Angle: {a}")).unwrap_or_default(),
         constraints = brief.constraints.as_deref().map(|c| format!("Constraints: {c}")).unwrap_or_default(),
     )
 }
