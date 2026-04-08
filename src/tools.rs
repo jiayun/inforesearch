@@ -1,4 +1,5 @@
 use anyhow::Result;
+use std::time::Instant;
 
 use crate::ollama::OllamaClient;
 use crate::types::*;
@@ -130,34 +131,41 @@ pub async fn run_agent_with_tools(
 
     let max_iterations = client.max_tool_calls();
 
+    let pipeline_start = Instant::now();
+
     for iteration in 0..max_iterations {
+        let llm_start = Instant::now();
+        println!("  [waiting for LLM...]");
         let (text, tool_calls) = client.chat(model, &messages, tools_ref).await?;
+        let llm_elapsed = llm_start.elapsed();
 
         if tool_calls.is_empty() {
-            // No more tool calls — return the text
+            println!("  [LLM responded in {:.1}s, total {:.1}s]", llm_elapsed.as_secs_f64(), pipeline_start.elapsed().as_secs_f64());
             return Ok(text.unwrap_or_default());
         }
 
-        // Process tool calls
-        println!("  [iteration {}/{}] {} tool call(s)", iteration + 1, max_iterations, tool_calls.len());
+        println!("  [iteration {}/{}] {} tool call(s) (LLM took {:.1}s)", iteration + 1, max_iterations, tool_calls.len(), llm_elapsed.as_secs_f64());
 
-        // Add assistant message with tool calls
         messages.push(ChatMessage::assistant_with_tool_calls(
             text.as_deref(),
             tool_calls.clone(),
         ));
 
-        // Execute each tool call and add results
         for tc in &tool_calls {
+            let tool_start = Instant::now();
             let result = execute_tool_call(client, tc).await.unwrap_or_else(|e| {
                 format!("Tool error: {e}")
             });
+            let tool_elapsed = tool_start.elapsed();
+            let result_len = result.len();
+            println!("      done ({:.1}s, {result_len} chars)", tool_elapsed.as_secs_f64());
             messages.push(ChatMessage::tool_result(&tc.id, &result));
         }
     }
 
-    // Hit max iterations — do one final call without tools to force a text response
     println!("  [max tool iterations reached, forcing text response]");
+    let llm_start = Instant::now();
     let (text, _) = client.chat(model, &messages, None).await?;
+    println!("  [LLM responded in {:.1}s, total {:.1}s]", llm_start.elapsed().as_secs_f64(), pipeline_start.elapsed().as_secs_f64());
     Ok(text.unwrap_or_default())
 }
