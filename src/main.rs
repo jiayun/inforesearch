@@ -223,9 +223,13 @@ fn build_researcher_prompt(brief: &Brief, question: &str) -> String {
          After gathering information, respond with ONLY a JSON array of claims.\n\
          Each claim must include specific technical details, not vague summaries.\n\
          \n\
+         IMPORTANT: The \"source\" field MUST be the exact full URL you found the information from \
+         (e.g. \"https://docs.example.com/guide/memory-architecture\"), NOT just a domain name. \
+         If you used web_fetch to read a page, use that exact URL.\n\
+         \n\
          ```json\n\
          [\n\
-           {{\"text\": \"detailed factual claim with specifics\", \"source\": \"https://...\", \"summary\": \"one-line summary\"}}\n\
+           {{\"text\": \"detailed factual claim with specifics\", \"source\": \"https://full-url/path/to/page\", \"summary\": \"one-line summary\"}}\n\
          ]\n\
          ```",
         constraints = brief.constraints.as_deref().map(|c| format!("Constraints: {c}")).unwrap_or_default(),
@@ -239,15 +243,23 @@ async fn synthesize(
     findings: &str,
 ) -> Result<String> {
     let system = format!(
-        "You are a summarizer. Write a clear, accessible report from verified findings.\n\
+        "You are an analytical report writer. Synthesize verified findings into an insightful report.\n\
          \n\
-         Format:\n\
+         ## Format\n\
          - Length: {length}\n\
          - Tone: {tone}\n\
          - Language: {language}\n\
          {angle}\n\
          \n\
-         Include source citations. Be concise and direct.",
+         ## Writing guidelines\n\
+         1. **Critical analysis required**: Do not just summarize — include a section on limitations, \
+         risks, open questions, or trade-offs. Every technology has weaknesses; identify them.\n\
+         2. **Deep comparisons**: When multiple solutions, products, or approaches appear in the findings, \
+         provide structured comparisons (tables or side-by-side analysis) with clear differentiation, \
+         not just individual descriptions.\n\
+         3. **Source citations**: Include full URLs as clickable markdown links: [title](https://full-url/path). \
+         Use the exact URLs from the findings — do not shorten or paraphrase them.\n\
+         4. Be concise and direct. Lead with insights, not background.",
         length = brief.output_format.length.as_deref().unwrap_or("detailed"),
         tone = brief.output_format.tone.as_deref().unwrap_or("casual"),
         language = brief.output_format.language.as_deref().unwrap_or("English"),

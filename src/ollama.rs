@@ -8,6 +8,7 @@ pub struct OllamaClient {
     api_key: Option<String>,
     client: reqwest::Client,
     max_tool_calls: u32,
+    num_ctx: u32,
 }
 
 impl OllamaClient {
@@ -18,6 +19,7 @@ impl OllamaClient {
             api_key: config.ollama.api_key.clone(),
             client: reqwest::Client::new(),
             max_tool_calls: config.research.max_tool_calls,
+            num_ctx: config.ollama.num_ctx,
         }
     }
 
@@ -41,6 +43,9 @@ impl OllamaClient {
             "messages": messages,
             "temperature": 0.7,
             "stream": false,
+            "options": {
+                "num_ctx": self.num_ctx,
+            },
         });
 
         if let Some(tools) = tools {

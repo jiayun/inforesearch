@@ -18,6 +18,9 @@ pub struct OllamaConfig {
     pub search_url: String,
     /// API key for Ollama cloud (web search). Read from env OLLAMA_API_KEY if not set.
     pub api_key: Option<String>,
+    /// Context window size for Ollama models. Defaults to 131072.
+    #[serde(default = "default_num_ctx")]
+    pub num_ctx: u32,
 }
 
 fn default_chat_url() -> String {
@@ -26,6 +29,10 @@ fn default_chat_url() -> String {
 
 fn default_search_url() -> String {
     "https://ollama.com/api".to_string()
+}
+
+fn default_num_ctx() -> u32 {
+    131072
 }
 
 #[derive(Debug, Deserialize)]
